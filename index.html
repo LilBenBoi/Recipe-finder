@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Recipe Finder</title>
+  <style>
+    body { font-family: system-ui, Arial; max-width:900px; margin:28px auto; padding:0 18px; line-height:1.45;}
+    h1 { margin:0 0 8px; }
+    input[type="text"]{ width:70%; padding:10px; font-size:16px; margin-right:8px;}
+    button{ padding:10px 12px; font-size:16px; cursor:pointer; }
+    .recipe { border-radius:10px; box-shadow:0 1px 6px rgba(0,0,0,0.06); padding:12px; margin:12px 0; }
+    .recipe img { max-width:160px; max-height:120px; object-fit:cover; float:right; margin-left:12px; border-radius:8px;}
+    .meta { color:#666; font-size:14px; margin-bottom:8px; }
+    .noresults { color:#a00; }
+    .small { font-size:13px; color:#666; }
+    footer { margin-top:28px; font-size:13px; color:#666; }
+    @media (max-width:520px){ input[type="text"]{ width:100%; margin-bottom:8px } button{ width:100% } .recipe img{ float:none; display:block; margin:8px 0; } }
+  </style>
+</head>
+<body>
+  <h1>Recipe Finder</h1>
+  <p class="small">Type ingredients separated by commas (e.g. <em>tomato, garlic</em>) — recipes that include <b>all</b> typed ingredients will be shown.</p>
+
+  <div>
+    <input id="ingredientInput" placeholder="eg. tomato, garlic, eggs" />
+    <button id="searchBtn">Search</button>
+    <button id="showAllBtn">Show all</button>
+  </div>
+
+  <div id="status" class="small" style="margin-top:10px;"></div>
+  <div id="results"></div>
+
+<script>
+  // ====== CONFIG: paste the CSV publish URL you got from Google Sheets ======
+  const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRMGPg-kIvazIjxiI1y7Hv4yIRzDpZ5NCDpY0jFKsH0jTkjkEFE86QM6mm-2KCTKaeUmsXwSCVZiTBo/pub?gid=0&single=true&output=csv";
+  // ======================================================================
+
+  // Utility: parse CSV into array of objects (simple parser, assumes header row)
+  function parseCSV(text) {
+    const lines = text.trim().split(/\r?\n/);
+    if(!lines.length) return [];
+    const headers = lines.shift().split(',').map(h => h.trim().replace(/^"|"$/g,''));
+    return lines.map(line => {
+      // handle commas inside quotes simply
+      const values = [];
+      let cur = '', inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"' ) { inQuotes = !inQuotes; continue; }
+        if (ch === ',' && !inQuotes) { values.push(cur); cur = ''; continue; }
+        cur += ch;
+      }
+      values.push(cur);
+      const obj = {};
+      headers.forEach((h, i) => obj[h] = (values[i]||'').trim());
+      return obj;
+    });
+  }
+
+  async function loadRecipes() {
+    const status = document.getElementById('status');
+    status.textContent = 'Loading recipes...';
+    try {
+      const r = await fetch(CSV_URL);
+      if (!r.ok) throw new Error('Fetch failed: ' + r.status);
+      const txt = await r.text();
+      const rows = parseCSV(txt);
+      // Normalize: create structured recipe objects with lowercased ingredient list
+      const recipes = rows.map(row => {
+        const rawIngredients = (row['Ingredients'] || row['ingredients'] || '');
+        // split on commas; normalize whitespace & lowercase
+        const ingList = rawIngredients.split(',')
+          .map(s => s.trim().toLowerCase())
+          .filter(s => s.length > 0);
+        return {
+          name: row['Recipe Name'] || row['recipe name'] || row['Name'] || row['name'] || '',
+          ingredients: ingList,
+          instructions: row['Instructions'] || row['instructions'] || '',
+          image: row['Image'] || row['image'] || ''
+        };
+      });
+      status.textContent = `Loaded ${recipes.length} recipes.`;
+      return recipes;
+    } catch (err) {
+      status.textContent = 'Error loading recipes. See console for details.';
+      console.error(err);
+      return [];
+    }
+  }
+
+  function matchesAll(recipe, searchIngredients) {
+    // returns true if every search ingredient is found as substring in any recipe ingredient
+    return searchIngredients.every(si => {
+      // allow substring match: e.g., "garlic" matches "garlic powder"
+      return recipe.ingredients.some(ri => ri.indexOf(si) !== -1);
+    });
+  }
+
+  function renderResults(matches) {
+    const out = document.getElementById('results');
+    out.innerHTML = '';
+    if (!matches.length) {
+      out.innerHTML = '<p class="noresults">No matching recipes found.</p>';
+      return;
+    }
+    matches.forEach(r => {
+      const div = document.createElement('div');
+      div.className = 'recipe';
+      let html = `<h3>${escapeHtml(r.name)}</h3>`;
+      if (r.image) html += `<img src="${escapeHtml(r.image)}" alt="${escapeHtml(r.name)}">`;
+      html += `<div class="meta"><strong>Ingredients:</strong> ${escapeHtml(r.ingredients.join(', '))}</div>`;
+      html += `<div><strong>Instructions:</strong><br>${escapeHtml(r.instructions)}</div>`;
+      div.innerHTML = html;
+      out.appendChild(div);
+    });
+  }
+
+  // small helper to prevent injecting HTML
+  function escapeHtml(s){ if(!s) return ''; return s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'); }
+
+  // App state
+  let RECIPES = [];
+
+  async function init() {
+    RECIPES = await loadRecipes();
+    // initial show all
+    renderResults(RECIPES);
+  }
+
+  document.getElementById('searchBtn').addEventListener('click', () => {
+    performSearch();
+  });
+  document.getElementById('showAllBtn').addEventListener('click', () => {
+    renderResults(RECIPES);
+  });
+  // also allow Enter key in input
+  document.getElementById('ingredientInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') performSearch();
+  });
+
+  function performSearch() {
+    const input = document.getElementById('ingredientInput').value;
+    const terms = input.toLowerCase()
+      .split(',')
+      .map(s => s.trim())
+      .filter(s => s.length > 0);
+    if(!terms.length) {
+      renderResults(RECIPES);
+      return;
+    }
+    const matches = RECIPES.filter(r => matchesAll(r, terms));
+    renderResults(matches);
+  }
+
+  // start
+  init();
+</script>
+</body>
+</html>
